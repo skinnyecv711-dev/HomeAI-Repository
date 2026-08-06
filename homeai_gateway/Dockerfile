@@ -1,7 +1,7 @@
 FROM python:3.12-alpine
 
 LABEL \
-    io.hass.version="0.1.0" \
+    io.hass.version="0.2.0" \
     io.hass.type="addon" \
     io.hass.arch="aarch64|amd64"
 
@@ -14,4 +14,3 @@ WORKDIR /app
 COPY server.py /app/server.py
 
 CMD ["python", "/app/server.py"]
-
