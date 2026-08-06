@@ -1,9 +1,8 @@
-"""HomeAI Gateway — a deliberately read-only Home Assistant add-on.
+"""HomeAI Gateway — a deliberately read-only local Home Assistant add-on.
 
-The OpenAI key never leaves this add-on. PalousOS authenticates with a separate
-gateway token and may only request a natural-language response. This version
-contains no Home Assistant service-call path and therefore cannot control the
-home, even if a model response asks for an action.
+PalousOS authenticates with a separate gateway token. Requests are sent only to
+an Ollama server on Home Assistant's internal add-on network. This gateway has
+no Home Assistant service-call path and cannot control the home.
 """
 
 from __future__ import annotations
@@ -36,8 +35,8 @@ currently in read-only mode."""
 
 @dataclass(frozen=True)
 class GatewayConfiguration:
-    openai_api_key: str
     gateway_token: str
+    ollama_url: str
     model: str
     requests_per_hour: int
     home_context_enabled: bool
@@ -45,8 +44,8 @@ class GatewayConfiguration:
     @property
     def is_valid(self) -> bool:
         return (
-            self.openai_api_key.startswith("sk-")
-            and len(self.gateway_token) >= 32
+            len(self.gateway_token) >= 32
+            and self.ollama_url.startswith(("http://", "https://"))
             and bool(self.model.strip())
         )
 
@@ -76,9 +75,9 @@ def load_configuration() -> GatewayConfiguration:
         options = {}
 
     return GatewayConfiguration(
-        openai_api_key=str(options.get("openai_api_key", "")).strip(),
         gateway_token=str(options.get("gateway_token", "")).strip(),
-        model=str(options.get("model", "gpt-5.6-luna")).strip(),
+        ollama_url=str(options.get("ollama_url", "http://76e18fb5-ollama:11434")).rstrip("/"),
+        model=str(options.get("model", "qwen3:1.7b")).strip(),
         requests_per_hour=max(1, min(120, int(options.get("requests_per_hour", 30)))),
         home_context_enabled=bool(options.get("home_context_enabled", True)),
     )
@@ -102,7 +101,7 @@ class HomeAIGateway:
     def __init__(self, configuration: GatewayConfiguration) -> None:
         self.configuration = configuration
         self.limiter = RequestLimiter(configuration.requests_per_hour)
-        self.timeout = ClientTimeout(total=35)
+        self.timeout = ClientTimeout(total=75)
 
     def authorized(self, request: web.Request) -> bool:
         supplied = bearer_token(request)
@@ -112,9 +111,11 @@ class HomeAIGateway:
         return web.json_response(
             {
                 "service": "homeai-gateway",
-                "version": "0.1.0",
+                "version": "0.2.0",
                 "ready": self.configuration.is_valid,
                 "mode": "read_only",
+                "backend": "ollama",
+                "model": self.configuration.model,
                 "home_context_enabled": self.configuration.home_context_enabled,
             }
         )
@@ -155,7 +156,7 @@ class HomeAIGateway:
         if body.get("include_home_context") and self.configuration.home_context_enabled:
             context["home_assistant"] = await self.fetch_home_context()
 
-        response_text = await self.ask_openai(message.strip(), context)
+        response_text = await self.ask_ollama(message.strip(), context)
         return web.json_response(
             {
                 "response": response_text,
@@ -181,7 +182,7 @@ class HomeAIGateway:
 
         return summarize_states(states)
 
-    async def ask_openai(self, message: str, context: dict[str, Any]) -> str:
+    async def ask_ollama(self, message: str, context: dict[str, Any]) -> str:
         input_text = json.dumps(
             {"message": message, "context": context},
             ensure_ascii=False,
@@ -189,35 +190,32 @@ class HomeAIGateway:
         )
         payload = {
             "model": self.configuration.model,
-            "store": False,
-            "instructions": SYSTEM_INSTRUCTIONS,
-            "input": input_text,
-            "max_output_tokens": 500,
-            "text": {"verbosity": "low"},
-        }
-        headers = {
-            "Authorization": f"Bearer {self.configuration.openai_api_key}",
-            "Content-Type": "application/json",
+            "stream": False,
+            "think": False,
+            "messages": [
+                {"role": "system", "content": SYSTEM_INSTRUCTIONS},
+                {"role": "user", "content": input_text},
+            ],
+            "options": {"num_predict": 500},
         }
 
         try:
             async with ClientSession(timeout=self.timeout) as session:
                 async with session.post(
-                    "https://api.openai.com/v1/responses",
-                    headers=headers,
+                    f"{self.configuration.ollama_url}/api/chat",
                     json=payload,
                 ) as response:
                     data = await response.json(content_type=None)
                     if response.status >= 400:
-                        LOGGER.warning("OpenAI request failed with HTTP %s", response.status)
+                        LOGGER.warning("Ollama request failed with HTTP %s", response.status)
                         raise web.HTTPBadGateway(text="HomeAI could not complete that request.")
         except web.HTTPException:
             raise
         except Exception as error:
-            LOGGER.warning("OpenAI request failed: %s", type(error).__name__)
+            LOGGER.warning("Ollama request failed: %s", type(error).__name__)
             raise web.HTTPBadGateway(text="HomeAI could not reach its AI provider.") from error
 
-        text = response_text(data)
+        text = ollama_response_text(data)
         if not text:
             raise web.HTTPBadGateway(text="HomeAI returned no readable response.")
         return text
@@ -262,22 +260,14 @@ def summarize_states(states: list[dict[str, Any]]) -> dict[str, Any]:
     return summary
 
 
-def response_text(response: Any) -> str:
+def ollama_response_text(response: Any) -> str:
     if not isinstance(response, dict):
         return ""
-    direct = response.get("output_text")
-    if isinstance(direct, str) and direct.strip():
-        return direct.strip()
-    fragments: list[str] = []
-    for item in response.get("output", []):
-        if not isinstance(item, dict):
-            continue
-        for content in item.get("content", []):
-            if isinstance(content, dict) and content.get("type") == "output_text":
-                text = content.get("text")
-                if isinstance(text, str):
-                    fragments.append(text)
-    return "\n".join(fragments).strip()
+    message = response.get("message")
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    return content.strip() if isinstance(content, str) else ""
 
 
 def create_app(configuration: GatewayConfiguration) -> web.Application:
@@ -293,7 +283,11 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     configuration = load_configuration()
     if configuration.is_valid:
-        LOGGER.info("HomeAI Gateway started in read-only mode; home context enabled=%s", configuration.home_context_enabled)
+        LOGGER.info(
+            "HomeAI Gateway started with local Ollama in read-only mode; model=%s home context enabled=%s",
+            configuration.model,
+            configuration.home_context_enabled,
+        )
     else:
         LOGGER.warning("HomeAI Gateway is waiting for valid configuration.")
     web.run_app(create_app(configuration), host="0.0.0.0", port=8099, access_log=None)
