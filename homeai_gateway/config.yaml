@@ -1,7 +1,7 @@
 name: "HomeAI Gateway"
-version: "0.1.0"
+version: "0.2.0"
 slug: "homeai_gateway"
-description: "Private, read-only OpenAI gateway for PalousOS."
+description: "Private, read-only local Ollama gateway for PalousOS."
 url: "https://github.com/skinnyecv711-dev/HomeAI-Repository"
 arch:
   - aarch64
@@ -15,14 +15,14 @@ ports:
 ports_description:
   8099/tcp: "HomeAI Gateway API — local network only"
 options:
-  openai_api_key: ""
   gateway_token: ""
-  model: "gpt-5.6-luna"
+  ollama_url: "http://76e18fb5-ollama:11434"
+  model: "qwen3:1.7b"
   requests_per_hour: 30
   home_context_enabled: true
 schema:
-  openai_api_key: password
   gateway_token: password
+  ollama_url: str
   model: str
   requests_per_hour: int(1,120)
   home_context_enabled: bool
