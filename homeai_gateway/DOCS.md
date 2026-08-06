@@ -1,31 +1,31 @@
 # HomeAI Gateway
 
-HomeAI Gateway is a private, local-network bridge between PalousOS and the
-OpenAI Responses API. It keeps the OpenAI API key in Home Assistant and starts
-in **read-only** mode.
+HomeAI Gateway is a private, local-network bridge between PalousOS and a local
+Ollama model running in Home Assistant. It starts in **read-only** mode.
 
 ## What it does
 
 - Accepts authenticated chat requests from PalousOS.
 - Optionally produces a minimized Home Assistant summary: lighting counts,
   weather state, climate state, alarm state, and lock counts.
-- Sends the request to OpenAI with `store: false`.
+- Sends the request only to the configured local Ollama endpoint.
 - Returns text only.
 
 ## What it does not do
 
 - It cannot call Home Assistant services.
 - It cannot arm/disarm, unlock, change lighting, or schedule anything.
-- It never exposes the OpenAI key through `/health`, logs, or responses.
 - It does not forward camera streams, camera images, raw entity lists, Home
-  Assistant credentials, or Supervisor tokens to OpenAI.
+  Assistant credentials, or Supervisor tokens to the model.
 
 ## Configuration
 
-1. Create an OpenAI API key in a dedicated API project. Do not paste that key
-   into PalousOS or commit it to this repository.
+1. Install the Ollama Home Assistant add-on and download a local model, such as
+   `qwen3:1.7b`.
 2. Generate a separate random gateway token with at least 32 characters.
-3. In the add-on Configuration tab, set `openai_api_key` and `gateway_token`.
+3. In the add-on Configuration tab, set `gateway_token`, `ollama_url`, and
+   `model`. The default `ollama_url` is the internal Home Assistant add-on URL
+   `http://76e18fb5-ollama:11434`.
 4. Keep port `8099` local to your LAN. Do not create a router port forward.
 
 `home_context_enabled` may be disabled to require PalousOS to send all approved
@@ -59,6 +59,4 @@ Example request body:
   context summary is requested.
 - The Supervisor token stays in the container and is never logged or returned.
 - The in-memory request limiter resets when the add-on restarts.
-- Review OpenAI usage and configure budget alerts before enabling production
-  traffic.
-
+- Do not expose the Ollama port or gateway port to the public internet.
